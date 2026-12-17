@@ -317,14 +317,14 @@ class cExcelFile(Workbook):
     def validate_worksheet(self,
         WksheetName: str | None = None,
         SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None,
-        required_columns: List[str] | None = None
+        required_model_fields: List[str] | None = None
     ) -> tuple[bool, List[str]]:
         """Validate worksheet structure before processing.
         
         Args:
             WksheetName: Worksheet name (None = active sheet)
             SprdsheetFlds: Field descriptor dict
-            required_columns: List of required model field names (mapped via SprdsheetFlds)
+            required_model_fields: List of required model field names (mapped via SprdsheetFlds)
             
         Returns:
             (is_valid, error_messages) - tuple with validation result and error list
@@ -343,7 +343,7 @@ class cExcelFile(Workbook):
         # is_valid, errors = wb.validate_worksheet(
         #     WksheetName='Users',
         #     SprdsheetFlds=field_defs,
-        #     required_columns=['name', 'email']
+        #     required_model_fields=['name', 'email']
         # )
 
         # if not is_valid:
@@ -375,9 +375,9 @@ class cExcelFile(Workbook):
             header_values = [cell.value for cell in header_row if cell.value]
             
             # Check 4: Required columns present
-            if required_columns:
+            if required_model_fields:
                 required_spsheet_cols = set()
-                for req_col in required_columns:
+                for req_col in required_model_fields:
                     # Find spreadsheet column name that maps to this model field
                     for spsheet_col, desc in SprdsheetFlds.items():
                         if desc.ModelFldName == req_col:
