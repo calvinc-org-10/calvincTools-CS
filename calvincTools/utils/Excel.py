@@ -314,11 +314,17 @@ class cExcelFile(Workbook):
             return None
     # load_from_file
 
-    def _build_wksht_model_maps(self, WksheetName: str | None = None, SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None):
+    def _build_wksht_model_maps(self, 
+            WksheetName: str | None = None, 
+            SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None
+            ) -> tuple[Dict, Dict, List[str]]:
+        errors = []
+        
         """Build worksheet column mappings to model fields."""
         ws = self[WksheetName] if WksheetName in self.sheetnames else self.active
         if ws is None:
-            return {}, {}
+            errors.append(f"Worksheet '{WksheetName}' not found in workbook")
+            return {}, {}, errors
 
         NOT_MAPPED = ''
 
@@ -334,23 +340,19 @@ class cExcelFile(Workbook):
             # have value be a list of column indices
             # this way, it's easier to sense if a field or column has multiple mappings or no mappings
             if header:
-                mdlFld = next(
-                    (model_field for model_field, descriptor in SprdsheetFlds.items()
-                     if descriptor.spsheet_col == header),
-                    NOT_MAPPED
-                )
+                mdlFld = getattr(SprdsheetFlds.get(str(header)), "ModelFldName", NOT_MAPPED)
                 if mdlFld == NOT_MAPPED:
                     continue
                 spreadsheetColumn_to_modelField_map.setdefault(col_idx, []).append(mdlFld)
                 modelField_to_spreadsheetColumn_map.setdefault(mdlFld, []).append(col_idx)
-        return modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map
+        return modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors
     # _build_wksht_model_maps
 
     def validate_worksheet(self,
-        WksheetName: str | None = None,
-        SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None,
-        required_model_fields: List[str] | None = None
-    ) -> tuple[bool, List[str]]:
+            WksheetName: str | None = None,
+            SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None,
+            required_model_fields: List[str] | None = None
+            ) -> tuple[Dict, Dict, List[str]]:
         """Validate worksheet structure before processing.
         
         Args:
@@ -359,7 +361,8 @@ class cExcelFile(Workbook):
             required_model_fields: List of required model field names (mapped via SprdsheetFlds)
             
         Returns:
-            (is_valid, error_messages) - tuple with validation result and error list
+            return modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors
+                - tuple with model <-> spreadsheet column mappings and error list
             
         Checks:
             1. Worksheet exists
@@ -390,20 +393,22 @@ class cExcelFile(Workbook):
         errors = []
         wb = self
         
-        # Check 1: Worksheet exists
-        ws = wb[WksheetName] if WksheetName in wb.sheetnames else wb.active
+        # Check 1: Worksheet exists - _build_wksht_model_maps necessarily does this
+        modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors = self._build_wksht_model_maps(WksheetName, SprdsheetFlds)
+        
+        ws = wb[WksheetName] if WksheetName in wb.sheetnames else wb.active     # duplicated here because we're asking questions that _build_wksht_model_maps doesn't cover
         if ws is None:
-            errors.append(f"Worksheet '{WksheetName}' not found in workbook")
-            return (False, errors)
+            # errors.append(f"Worksheet '{WksheetName}' not found in workbook") # _build_wksht_model_maps already did this
+            return (modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors)
         
         # Check 2: Has header row
         if ws.max_row < 1:
             errors.append("Worksheet is empty (no header row)")
-            return (False, errors)
+            return (modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors)
 
         # check columns
-        modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map = self._build_wksht_model_maps(WksheetName, SprdsheetFlds)
         # are there multiple columns mapped to the same model field?
+        # RESTART HERE
         fld_defnd_twice_list = [
             model_field for model_field in set(spreadsheetColumn_to_modelField_map.values())
             if list(spreadsheetColumn_to_modelField_map.values()).count(model_field) > 1
