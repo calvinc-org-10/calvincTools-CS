@@ -506,14 +506,15 @@ class cExcelFile(Workbook):
         return (use_field, clean_value)
     # _normalize_cleanproc_result
     def cleanupfld(self, 
-            spshtFldNm: str, 
-            dbFldNm: str, 
-            val: Any, 
-            rowdict: Dict[str, Any]
+            row,
+            val_idx: Any, 
+            cleanDesc: SprdsheetFldDescriptor|None,
+            modelField_to_spreadsheetColumn_map
         ) -> tuple[bool, Any]:
         """Clean and validate a field value according to its allowed types.
         
         Args:
+        REDOCUMENT ME!!
             fld: Field name to clean.
             val: Value to clean and validate.
             row: The entire row of data, which may be used in the cleaning procedure.
@@ -522,19 +523,20 @@ class cExcelFile(Workbook):
             tuple: (usefld, cleanval) where usefld is True if the field should be used,
                 and cleanval is the cleaned value.
         """
+        val = row[val_idx] if val_idx in row else None
+        
         usefld = False
         cleanval = val
         
-        if spshtFldNm not in self.SprdsheetFlds:
+        if cleanDesc is None:
             # just feed the value back
             usefld = True
             cleanval = val
             return usefld, cleanval
         # endif fld not in self.SprdsheetFlds
         
-        cleanDesc = self.SprdsheetFlds[spshtFldNm]
         if callable(cleanDesc.CleanProc):
-            result = cleanDesc.CleanProc(spshtFldNm, dbFldNm, val, rowdict)
+            result = cleanDesc.CleanProc(val, row, modelField_to_spreadsheetColumn_map)
             usefld, cleanval = self._normalize_cleanproc_result(result)
             if not usefld:
                 return usefld, cleanval
@@ -647,6 +649,8 @@ class cExcelFile(Workbook):
         if SprdsheetFlds is not None:
             self.SprdsheetFlds = SprdsheetFlds
         
+        if required_columns is None:
+            required_columns = []
         
         modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, err_list = self.validate_worksheet(
             WksheetName=WksheetName,
@@ -660,50 +664,62 @@ class cExcelFile(Workbook):
         if shut_it_down:
             return (data_list, err_list)
         
-        # RESTART HERE
         ws = wb[WksheetName] if WksheetName in wb.sheetnames else wb.active
         # no need to check existence, since we already validated the worksheet above
         if ws is None:        # but we check anyway, because Pylint might complain otherwise
             return data_list, err_list
 
+        required_column_indices = [
+            modelField_to_spreadsheetColumn_map[req_col] 
+            for req_col in required_columns]
+        
         # Process each row in the worksheet
-        self.num_rows = ws.max_row
-        self.nRows = 0
-        self.nRowsSkipped = 0
+        num_rows = ws.max_row
+        nRows = 0
+        nRowsSkipped = 0
         for row in ws.iter_rows(min_row=2, values_only=True):
-            self.nRows += 1
-            if self.nRows % progress_interval == 0:
-                print(f"Processing row {self.nRows} of {self.num_rows}...")
+            nRows += 1
+            if nRows % progress_interval == 0:
+                print(f"Processing row {nRows} of {num_rows}...")
                 if callable(progress_callback):
-                    progress_callback(self.nRows, self.num_rows)
+                    progress_callback(nRows, num_rows)
             # if nRows % progress_interval == 0
             
-            # convert row to dict for easier processing - keys are model field names, values are cell values
-            rowdict =  {modlFldNm: row[colIndx] for modlFldNm, colIndx in dbFld_to_sprshtCol.items() if colIndx is not None and colIndx < len(row)}
+            # convert row to dict for easier processing, especially for cleanup and validation - keys are model field names, values are cell values
+            rowdict =  {modlFldNm: row[colIndx] for modlFldNm, colIndx in modelField_to_spreadsheetColumn_map.items()}
             
             # does this row have all required columns?
-            if any([rowdict.get(req_col, None) in (None, '') for req_col in required_columns]):
-                self.nRowsSkipped += 1
+            if any([row[req_col] in (None, '') for req_col in required_column_indices]):
+                # should we log which required column is missing?
+                # missing_cols = [req_col for req_col in required_column_indices if row[req_col] in (None, '')]
+                # if missing_cols:
+                #     print(f"Row {nRows} skipped due to missing required columns: {missing_cols}")
+                nRowsSkipped += 1
                 continue
             
             record_data = {}
             # process the row
-            for dbFldNm, val in rowdict.items():
-                spshtFldNm = next((fld for fld, desc in self.SprdsheetFlds.items() if desc.ModelFldName == dbFldNm), None)
-                if spshtFldNm:
-                    usefld, cleanval = self.cleanupfld(spshtFldNm, dbFldNm, val, rowdict)
+            for idx, fldDesc in spreadsheetColumn_to_modelField_map.values():
+                val = row[idx]
+                usefld, cleanval = self.cleanupfld(row, idx, fldDesc, modelField_to_spreadsheetColumn_map)
+                if usefld:
+                    dbFldNm = fldDesc.ModelFldName
+                    record_data[dbFldNm] = cleanval
+
+        # RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE
+            # process calculated fields, if any
+            # rethink whether calculated fields should be processed differently than regular fields
+            #   should they go through cleaning and validation like regular fields?
+            if SprdsheetFlds:
+                for spshtFldNm, desc in SprdsheetFlds.items():
+                    if not desc.CalculatedFld:
+                        continue
+                    dbFldNm = desc.ModelFldName
+                    usefld, cleanval = self.cleanupfld(row, 0, desc, modelField_to_spreadsheetColumn_map)
                     if usefld:
                         record_data[dbFldNm] = cleanval
-            # end for dbFld, colIndx in dbFld_to_SsprshtCol.items()
-            # process calculated fields, if any
-            for spshtFldNm, desc in self.SprdsheetFlds.items():
-                if not desc.CalculatedFld:
-                    continue
-                dbFldNm = desc.ModelFldName
-                usefld, cleanval = self.cleanupfld(spshtFldNm, dbFldNm, None, rowdict)
-                if usefld:
-                    record_data[dbFldNm] = cleanval
-            # end for fld_name, desc in self.SprdsheetFlds.items()
+                # end for fld_name, desc in self.SprdsheetFlds.items()
+            # endif spreadsheet fields descriptors defined
             
             validRecord = True            
             if callable(validation_callback):
@@ -713,12 +729,13 @@ class cExcelFile(Workbook):
             if validRecord:
                 data_list.append(record_data)
             else:
-                self.nRowsSkipped += 1
-                print(f"Row {self.nRows} skipped due to validation failure.\n    {record_data}")
+                nRowsSkipped += 1
+                print(f"Row {nRows} skipped due to validation failure.\n    {record_data}")
                 err = svfromws_errorRecord(
+                    error_level=logging.ERROR,
                     error_type='validation',
-                    error_message=f"Row {self.nRows} skipped due to validation failure.",
-                    row_number=self.nRows,
+                    error_message=f"Row {nRows} skipped due to validation failure.",
+                    row_number=nRows,
                     incoming_row=rowdict,
                     processed_row=record_data,
                 )
