@@ -706,7 +706,6 @@ class cExcelFile(Workbook):
                     dbFldNm = fldDesc.ModelFldName
                     record_data[dbFldNm] = cleanval
 
-        # RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE RESTART HERE
             # process calculated fields, if any
             # rethink whether calculated fields should be processed differently than regular fields
             #   should they go through cleaning and validation like regular fields?
