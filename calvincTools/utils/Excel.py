@@ -61,6 +61,7 @@ class SprdsheetFldDescriptor:
 
 @dataclass
 class svfromws_errorRecord:
+    error_level: logging._Level  # Logging level for the error (e.g., logging.ERROR, logging.WARNING)
     error_type: str  # 'worksheet', 'missing_columns', 'validation', 'type_error'
     error_message: str
     row_number: int | None = None
@@ -71,9 +72,6 @@ class cExcelFile(Workbook):
     """Subclass of openpyxl's Workbook to add custom functionality for Excel file handling."""
     
     # this is only used in save_to_listdict. Should these be local to that method instead of class attributes?
-    num_rows = None
-    nRows = None
-    nRowsSkipped = None
     EXCEL_FORMATS = {
         'currency': '$#,##0.00',
         'percentage': '0.00%',
@@ -314,16 +312,22 @@ class cExcelFile(Workbook):
             return None
     # load_from_file
 
+
     def _build_wksht_model_maps(self, 
             WksheetName: str | None = None, 
             SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None
-            ) -> tuple[Dict, Dict, List[str]]:
+            ) -> tuple[Dict, Dict, List[svfromws_errorRecord]]:
         errors = []
         
         """Build worksheet column mappings to model fields."""
         ws = self[WksheetName] if WksheetName in self.sheetnames else self.active
         if ws is None:
-            errors.append(f"Worksheet '{WksheetName}' not found in workbook")
+            errors.append(
+                svfromws_errorRecord(
+                    error_level=logging.FATAL,
+                    error_type="WorksheetNotFound",
+                    error_message=f"Worksheet '{WksheetName}' not found in workbook"),
+            )
             return {}, {}, errors
 
         NOT_MAPPED = ''
@@ -340,11 +344,21 @@ class cExcelFile(Workbook):
             # have value be a list of column indices
             # this way, it's easier to sense if a field or column has multiple mappings or no mappings
             if header:
-                mdlFld = getattr(SprdsheetFlds.get(str(header)), "ModelFldName", NOT_MAPPED)
-                if mdlFld == NOT_MAPPED:
+                excelFieldMapping = SprdsheetFlds.get(str(header), NOT_MAPPED)
+                if excelFieldMapping == NOT_MAPPED:
                     continue
-                spreadsheetColumn_to_modelField_map.setdefault(col_idx, []).append(mdlFld)
-                modelField_to_spreadsheetColumn_map.setdefault(mdlFld, []).append(col_idx)
+                elif isinstance(excelFieldMapping, SprdsheetFldDescriptor):
+                    spreadsheetColumn_to_modelField_map.setdefault(col_idx, []).append(excelFieldMapping)
+                    modelField_to_spreadsheetColumn_map.setdefault(excelFieldMapping.ModelFldName, []).append(col_idx)
+                else:
+                    errors.append(
+                        svfromws_errorRecord(
+                            error_level=logging.ERROR,
+                            error_type="InvalidMapping",
+                            error_message=f"Invalid mapping for header '{header}'"
+                        )
+                    )
+                # endif excelFieldMapping type check
         return modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors
     # _build_wksht_model_maps
 
@@ -352,7 +366,7 @@ class cExcelFile(Workbook):
             WksheetName: str | None = None,
             SprdsheetFlds: Dict[str, SprdsheetFldDescriptor] | None = None,
             required_model_fields: List[str] | None = None
-            ) -> tuple[Dict, Dict, List[str]]:
+            ) -> tuple[Dict, Dict, List[svfromws_errorRecord]]:
         """Validate worksheet structure before processing.
         
         Args:
@@ -403,83 +417,54 @@ class cExcelFile(Workbook):
         
         # Check 2: Has header row
         if ws.max_row < 1:
-            errors.append("Worksheet is empty (no header row)")
+            errors.append(
+                svfromws_errorRecord(
+                    error_level=logging.ERROR,
+                    error_type="NoHeaderRow",
+                    error_message="Worksheet is empty (no header row)"
+                )
+            )
             return (modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors)
 
         # check columns
         # are there multiple columns mapped to the same model field?
-        # RESTART HERE
-        fld_defnd_twice_list = [
-            model_field for model_field in set(spreadsheetColumn_to_modelField_map.values())
-            if list(spreadsheetColumn_to_modelField_map.values()).count(model_field) > 1
-        ]
+        fld_defnd_twice_list = [model_field for model_field, col_idxs in modelField_to_spreadsheetColumn_map.items()
+            if len(col_idxs) > 1]
         if fld_defnd_twice_list:
-            errors.append(f"Model fields mapped to multiple spreadsheet columns: {', '.join(sorted(fld_defnd_twice_list))}")
+            errors.append(
+                svfromws_errorRecord(
+                    error_level=logging.FATAL,
+                    error_type="DuplicateMapping",
+                    error_message=f"Model fields mapped to multiple spreadsheet columns: {', '.join(sorted(fld_defnd_twice_list))}"
+                )
+            )
         # are all required model fields mapped to spreadsheet columns?
         if required_model_fields:
             missing_mappings = set(required_model_fields) - set(modelField_to_spreadsheetColumn_map)
             if missing_mappings:
-                errors.append(f"Required model fields have no spreadsheet column mapping: {', '.join(sorted(missing_mappings))}")
+                errors.append(
+                    svfromws_errorRecord(
+                        error_level=logging.FATAL,
+                        error_type="MissingMapping",
+                        error_message=f"Required model fields have no spreadsheet column mapping: {', '.join(sorted(missing_mappings))}"
+                    )
+                )
         if errors:
-            return (False, errors)
-        
-        # Check 3: Check for expected columns
-        if SprdsheetFlds:
-            header_row = ws[1]
-            header_values = [cell.value for cell in header_row if cell.value]
-            
-            # Check 4: Required columns present
-            if required_model_fields:
-                required_spsheet_cols = set()
-                for req_col in required_model_fields:
-                    # Find spreadsheet column name that maps to this model field
-                    for spsheet_col, desc in SprdsheetFlds.items():
-                        if desc.ModelFldName == req_col:
-                            required_spsheet_cols.add(spsheet_col)
-                            break
-                
-                missing = required_spsheet_cols - set(header_values)
-                if missing:
-                    errors.append(f"Missing required columns: {', '.join(missing)}")
-            
-            # Check 5: No duplicate columns
-            seen = {}
-            for col_idx, cell in enumerate(header_row, 1):
-                if cell.value in SprdsheetFlds and cell.value in seen:
-                    errors.append(f"Duplicate column '{cell.value}' at columns "
-                                f"{seen[cell.value]} and {col_idx}")
-                if cell.value in SprdsheetFlds:
-                    seen[cell.value] = col_idx
+            return (modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors)
         
         # Check 6: At least one data row
         if ws.max_row < 2:
-            errors.append("Worksheet has no data rows (only header)")
+            errors.append(
+                svfromws_errorRecord(
+                    error_level=logging.INFO,
+                    error_type="NoDataRows",
+                    error_message="Worksheet has no data rows (only header)"
+                )
+            )
         
-        is_valid = len(errors) == 0
-        return (is_valid, errors)
+        return (modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, errors)
     # validate_worksheet
     
-# move this into a method of cExcelFile
-# class UpldSprdsheet():
-    """Base class for handling spreadsheet uploads with field validation.
-    
-    This class provides functionality for processing uploaded spreadsheets,
-    validating field types, and cleaning data according to defined rules.
-    
-    Attributes:
-        TargetModel: The target ORM model class for the spreadsheet data.
-        SprdsheetDateEpoch: Date epoch used for spreadsheet date conversion.
-        SprdsheetFlds (dict): Dictionary mapping spreadsheet field names to field descriptors.
-    
-    This is now implemented in save_to_SQLAlchemyModel method of cExcelFile, which uses the SprdsheetFlds dict 
-    TODO: create save_to_listofdict method 
-    
-    """
-    # shoudl I just go on and make this a dataclass?
-      # key will be the SprdsheetName, value is a SprdsheetFldDescriptor
-    SprdsheetFlds:Dict[str,SprdsheetFldDescriptor] = {}  # key will be the SprdsheetName, value is a SprdsheetFldDescriptor
-      # key will be the SprdsheetName, value is a SprdsheetFldDescriptor
-
     @staticmethod
     def _normalize_cleanproc_result(result: Any) -> tuple[bool, Any]:
         """Normalize CleanProc return value to consistent (usefld, cleanval) tuple.
@@ -622,6 +607,7 @@ class cExcelFile(Workbook):
                     except Exception as e:
                         logger.error(f"Error inserting batch {batch_count}: {e}", exc_info=True)
                         err = svfromws_errorRecord(
+                            error_level=logging.ERROR,
                             error_type='insertion',
                             error_message=f"Error inserting batch {batch_count}: {e}",
                             row_number=batch_count
@@ -661,43 +647,25 @@ class cExcelFile(Workbook):
         if SprdsheetFlds is not None:
             self.SprdsheetFlds = SprdsheetFlds
         
+        
+        modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, err_list = self.validate_worksheet(
+            WksheetName=WksheetName,
+            SprdsheetFlds=SprdsheetFlds,
+            required_model_fields=required_columns,
+            )
+        
+        shut_it_down = any([
+            err.error_level in [logging.CRITICAL, logging.FATAL] for err in err_list
+            ])
+        if shut_it_down:
+            return (data_list, err_list)
+        
+        # RESTART HERE
         ws = wb[WksheetName] if WksheetName in wb.sheetnames else wb.active
-        if ws is None:
-            logger.error(f"Worksheet {WksheetName} not found in workbook.")
-            err = svfromws_errorRecord(
-                error_type='worksheet',
-                error_message=f"Worksheet {WksheetName} not found in workbook."
-            )
-            err_list.append(err)
+        # no need to check existence, since we already validated the worksheet above
+        if ws is None:        # but we check anyway, because Pylint might complain otherwise
             return data_list, err_list
-                
-        SprshtHdrRow = ws[1]
-        required_columns = required_columns if required_columns is not None else []
-        dbFld_to_sprshtCol:dict[str, Any] = {req_col: None for req_col in required_columns}
-        for col in SprshtHdrRow:
-            if col.value in self.SprdsheetFlds:
-                colval = str(col.value)
-                modlFldNm = self.SprdsheetFlds[colval].ModelFldName
-                colIndx = (col.column or 0) - 1
-                # has this field already been mapped?
-                if modlFldNm in dbFld_to_sprshtCol and dbFld_to_sprshtCol[modlFldNm] is not None:
-                    # yes, that's not good - duplicate column in spreadsheet.  Warn and skip this column
-                    logger.warning(f"Warning: Duplicate column '{colval}' in spreadsheet. Column {dbFld_to_sprshtCol[modlFldNm]+1} Already mapped to model field '{modlFldNm}'. Skipping this column ({colIndx+1}).")
-                    continue
-                dbFld_to_sprshtCol[modlFldNm] = colIndx
-        # end for col in SprshtHdrRow
-        
-        if any(val is None for val in dbFld_to_sprshtCol.values()):
-            missing_cols = [col for col, val in dbFld_to_sprshtCol.items() if val is None]
-            logger.error(f"Error: Missing required columns in spreadsheet: {', '.join(missing_cols)}")
-            err = svfromws_errorRecord(
-                error_type='worksheet',
-                error_message=f"Missing required columns in spreadsheet: {', '.join(missing_cols)}"
-            )
-            err_list.append(err)
-            return data_list, err_list
-        # end if any missing required columns
-        
+
         # Process each row in the worksheet
         self.num_rows = ws.max_row
         self.nRows = 0
