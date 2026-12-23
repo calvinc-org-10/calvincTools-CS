@@ -559,7 +559,7 @@ class cExcelFile(Workbook):
         required_columns: List[str]|None = None,      # these are model field names, not spreadsheet column names - they are mapped to spreadsheet column names via SprdsheetFlds
         progress_interval: int = 100,
         progress_callback:Callable[[int, int], None]|None = None,
-        validation_callback: Callable[[Dict[str, Any]], bool]|None = None,
+        validation_callback: Callable[[Dict[str, Any]], List[svfromws_errorRecord]]|None = None,
         batch_size: int = 1000,
         dry_run: bool = False,
         ) -> List[svfromws_errorRecord]:
@@ -631,7 +631,7 @@ class cExcelFile(Workbook):
         required_columns: List[str]|None = None,      # these are model field names, not spreadsheet column names - they are mapped to spreadsheet column names via SprdsheetFlds
         progress_interval: int = 100,
         progress_callback: Callable[[int, int], None]|None = None,
-        validation_callback: Callable[[Dict[str, Any]], bool]|None = None,
+        validation_callback: Callable[[Dict[str, Any]], List[svfromws_errorRecord]]|None = None,
         ) -> tuple[List[Dict[str, Any]], List[svfromws_errorRecord]]:
       # key will be the SprdsheetName, value is a SprdsheetFldDescriptor
         """Process the imported spreadsheet data and save it to the database.
@@ -720,12 +720,13 @@ class cExcelFile(Workbook):
                 # end for fld_name, desc in self.SprdsheetFlds.items()
             # endif spreadsheet fields descriptors defined
             
-            validRecord = True            
+            validationErrors = []            
             if callable(validation_callback):
-                validRecord = validation_callback(record_data)
+                validationErrors = validation_callback(record_data)
+            err_list.extend(validationErrors)
 
             # create an instance of TargetModel with record_data and add it to the session
-            if validRecord:
+            if not validationErrors:
                 data_list.append(record_data)
             else:
                 nRowsSkipped += 1
