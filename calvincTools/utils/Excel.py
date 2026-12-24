@@ -61,8 +61,8 @@ class SprdsheetFldDescriptor:
 
 @dataclass
 class svfromws_errorRecord:
-    error_level: logging._Level  # Logging level for the error (e.g., logging.ERROR, logging.WARNING)
-    error_type: str  # 'worksheet', 'missing_columns', 'validation', 'type_error'
+    error_level: int | str      # Logging level for the error (e.g., logging.ERROR, logging.WARNING)
+    error_type: str             # 'worksheet', 'missing_columns', 'validation', 'type_error'
     error_message: str
     row_number: int | None = None
     incoming_row: dict | None = None
@@ -523,7 +523,7 @@ class cExcelFile(Workbook):
             tuple: (usefld, cleanval) where usefld is True if the field should be used,
                 and cleanval is the cleaned value.
         """
-        val = row[val_idx] if val_idx in row else None
+        val = row[val_idx-1] if val_idx in row else None
         
         usefld = False
         cleanval = val
@@ -670,7 +670,7 @@ class cExcelFile(Workbook):
             return data_list, err_list
 
         required_column_indices = [
-            modelField_to_spreadsheetColumn_map[req_col] 
+            modelField_to_spreadsheetColumn_map[req_col][0]
             for req_col in required_columns]
         
         # Process each row in the worksheet
@@ -686,10 +686,10 @@ class cExcelFile(Workbook):
             # if nRows % progress_interval == 0
             
             # convert row to dict for easier processing, especially for cleanup and validation - keys are model field names, values are cell values
-            rowdict =  {modlFldNm: row[colIndx] for modlFldNm, colIndx in modelField_to_spreadsheetColumn_map.items()}
+            rowdict =  {modlFldNm: row[colIndx[0]-1] for modlFldNm, colIndx in modelField_to_spreadsheetColumn_map.items()}     # need to subtract 1 because Excel columns are 1-indexed but Python tuples are 0-indexed
             
             # does this row have all required columns?
-            if any([row[req_col] in (None, '') for req_col in required_column_indices]):
+            if any([row[req_col-1] in (None, '') for req_col in required_column_indices]):
                 # should we log which required column is missing?
                 # missing_cols = [req_col for req_col in required_column_indices if row[req_col] in (None, '')]
                 # if missing_cols:
@@ -699,8 +699,9 @@ class cExcelFile(Workbook):
             
             record_data = {}
             # process the row
-            for idx, fldDesc in spreadsheetColumn_to_modelField_map.values():
-                val = row[idx]
+            for idx, fldDescList in spreadsheetColumn_to_modelField_map.items():
+                fldDesc = fldDescList[0]
+                val = row[idx-1]
                 usefld, cleanval = self.cleanupfld(row, idx, fldDesc, modelField_to_spreadsheetColumn_map)
                 if usefld:
                     dbFldNm = fldDesc.ModelFldName
