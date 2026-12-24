@@ -523,7 +523,8 @@ class cExcelFile(Workbook):
             tuple: (usefld, cleanval) where usefld is True if the field should be used,
                 and cleanval is the cleaned value.
         """
-        val = row[val_idx-1] if val_idx in row else None
+        idx0 = val_idx - 1
+        val = row[idx0] if 0 < val_idx <= len(row) and row else None
         
         usefld = False
         cleanval = val
@@ -678,6 +679,10 @@ class cExcelFile(Workbook):
         nRows = 0
         nRowsSkipped = 0
         for row in ws.iter_rows(min_row=2, values_only=True):
+# temp testing - REMOVE THIS CODE!!
+            if row[12] == 'TEST' or row[1] == 'TEST' or row[0] == 'TEST':
+                breakpoint()
+
             nRows += 1
             if nRows % progress_interval == 0:
                 print(f"Processing row {nRows} of {num_rows}...")
@@ -688,7 +693,7 @@ class cExcelFile(Workbook):
             # convert row to dict for easier processing, especially for cleanup and validation - keys are model field names, values are cell values
             rowdict =  {modlFldNm: row[colIndx[0]-1] for modlFldNm, colIndx in modelField_to_spreadsheetColumn_map.items()}     # need to subtract 1 because Excel columns are 1-indexed but Python tuples are 0-indexed
             
-            # does this row have all required columns?
+            # does this row have all required columns? - early test before processing, so just skip row if missing required columns
             if any([row[req_col-1] in (None, '') for req_col in required_column_indices]):
                 # should we log which required column is missing?
                 # missing_cols = [req_col for req_col in required_column_indices if row[req_col] in (None, '')]
@@ -721,10 +726,24 @@ class cExcelFile(Workbook):
                 # end for fld_name, desc in self.SprdsheetFlds.items()
             # endif spreadsheet fields descriptors defined
             
-            validationErrors = []            
-            if callable(validation_callback):
+            validationErrors = []
+            
+            # now, at post-processing, does this row still have all required columns?
+            missing_cols = set(required_columns) - set(record_data.keys())
+            if missing_cols:
+                validationErrors.append(
+                    svfromws_errorRecord(
+                        error_level=logging.ERROR,
+                        error_type='missing_required_column',
+                        error_message=f"Row {nRows} is missing required columns {missing_cols}.",
+                        row_number=nRows,
+                        incoming_row=rowdict,
+                        processed_row=record_data,
+                    )
+                )
+
+            if not validationErrors and callable(validation_callback):
                 validationErrors = validation_callback(record_data)
-            err_list.extend(validationErrors)
 
             # create an instance of TargetModel with record_data and add it to the session
             if not validationErrors:
@@ -732,16 +751,19 @@ class cExcelFile(Workbook):
             else:
                 nRowsSkipped += 1
                 print(f"Row {nRows} skipped due to validation failure.\n    {record_data}")
-                err = svfromws_errorRecord(
-                    error_level=logging.ERROR,
-                    error_type='validation',
-                    error_message=f"Row {nRows} skipped due to validation failure.",
-                    row_number=nRows,
-                    incoming_row=rowdict,
-                    processed_row=record_data,
+                validationErrors.append(
+                    svfromws_errorRecord(
+                        error_level=logging.ERROR,
+                        error_type='validation',
+                        error_message=f"Row {nRows} skipped due to validation failure.",
+                        row_number=nRows,
+                        incoming_row=rowdict,
+                        processed_row=record_data,
+                    )
                 )
-                err_list.append(err)
             # endif validRecord
+
+            err_list.extend(validationErrors)
         # for each row
         
         return data_list, err_list
