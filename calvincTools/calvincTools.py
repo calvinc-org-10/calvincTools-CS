@@ -184,6 +184,7 @@ class calvincTools(object):
                       for attr in cls._MUSTBEINITIALIZED)
     # is_properly_initialized
 
+
     @property
     def app_db(self):
         """
