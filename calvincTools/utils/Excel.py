@@ -679,10 +679,6 @@ class cExcelFile(Workbook):
         nRows = 0
         nRowsSkipped = 0
         for row in ws.iter_rows(min_row=2, values_only=True):
-# temp testing - REMOVE THIS CODE!!
-            if row[12] == 'TEST' or row[1] == 'TEST' or row[0] == 'TEST':
-                breakpoint()
-
             nRows += 1
             if nRows % progress_interval == 0:
                 print(f"Processing row {nRows} of {num_rows}...")
@@ -767,7 +763,7 @@ class cExcelFile(Workbook):
         # for each row
         
         return data_list, err_list
-    # save_to_SQLAlchemyModel
+    # save_to_listofdict
 
 # cExcelFile
     def end_of_class(self):
