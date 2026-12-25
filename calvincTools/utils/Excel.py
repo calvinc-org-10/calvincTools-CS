@@ -537,7 +537,7 @@ class cExcelFile(Workbook):
         # endif fld not in self.SprdsheetFlds
         
         if callable(cleanDesc.CleanProc):
-            result = cleanDesc.CleanProc(val, row, modelField_to_spreadsheetColumn_map)
+            result = cleanDesc.CleanProc(val, val_idx, row, modelField_to_spreadsheetColumn_map)
             usefld, cleanval = self._normalize_cleanproc_result(result)
             if not usefld:
                 return usefld, cleanval
