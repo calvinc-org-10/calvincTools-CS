@@ -41,6 +41,7 @@ class SprdsheetFldDescriptor:
         dict: Field descriptor dictionary with ModelFldName and AllowedTypes.
     """
     ModelFldName:str
+    RequiredFld:bool
     CalculatedFld:bool
     AllowedTypes:tuple
     ExcelFormat:str | None = None
@@ -48,12 +49,14 @@ class SprdsheetFldDescriptor:
 
     def __init__(self, 
         ModelFldName:str, 
+        RequiredFld=None,
         CalculatedFld=None, 
         AllowedTypes=None, 
         ExcelFormat=None, 
         CleanProc=None
         ) -> None:
         self.ModelFldName:str = ModelFldName
+        self.RequiredFld:bool = RequiredFld or False
         self.CalculatedFld:bool = CalculatedFld or False
         self.AllowedTypes:tuple = AllowedTypes if AllowedTypes is not None else (str, )
         self.ExcelFormat = ExcelFormat
@@ -554,7 +557,16 @@ class cExcelFile(Workbook):
         allowed_types = cleanDesc.AllowedTypes
         if not isinstance(allowed_types, tuple) or allowed_types == ():
             allowed_types = (str, )
+        if not cleanDesc.RequiredFld:
+            allowed_types += (type(None),)
         usefld = isinstance(cleanval, allowed_types)
+        if not usefld:
+            errlist.append(svfromws_errorRecord(
+                error_level=logging.ERROR,
+                error_type="InvalidType",
+                error_message=f"Value '{cleanval}' is not of allowed types {allowed_types}.",
+                incoming_row=row,
+            ))
         
         return usefld, cleanval, errlist
     # cleanupfld
@@ -564,7 +576,6 @@ class cExcelFile(Workbook):
         TargetModel:Type[Any],
         WksheetName, # default to None?
         SprdsheetFlds:Dict[str,SprdsheetFldDescriptor]|None = None, 
-        required_columns: List[str]|None = None,      # these are model field names, not spreadsheet column names - they are mapped to spreadsheet column names via SprdsheetFlds
         progress_interval: int = 100,
         progress_callback:Callable[[int, int], None]|None = None,
         validation_callback: Callable[[Dict[str, Any]], List[svfromws_errorRecord]]|None = None,
@@ -592,7 +603,6 @@ class cExcelFile(Workbook):
         dbdata_list, err_list = self.save_to_listofdict(
             WksheetName, 
             SprdsheetFlds, 
-            required_columns, 
             progress_interval, 
             progress_callback, 
             validation_callback
@@ -636,7 +646,6 @@ class cExcelFile(Workbook):
     def save_to_listofdict(self, 
         WksheetName, # default to None?
         SprdsheetFlds:Dict[str,SprdsheetFldDescriptor]|None = None, 
-        required_columns: List[str]|None = None,      # these are model field names, not spreadsheet column names - they are mapped to spreadsheet column names via SprdsheetFlds
         progress_interval: int = 100,
         progress_callback: Callable[[int, int], None]|None = None,
         validation_callback: Callable[[Dict[str, Any]], List[svfromws_errorRecord]]|None = None,
@@ -656,9 +665,10 @@ class cExcelFile(Workbook):
                 
         if SprdsheetFlds is not None:
             self.SprdsheetFlds = SprdsheetFlds
-        
-        if required_columns is None:
+            required_columns = [fld.ModelFldName for fld in SprdsheetFlds.values() if fld.RequiredFld]
+        else:
             required_columns = []
+        # endif SprdsheetFlds is not None - calc required_columns
         
         modelField_to_spreadsheetColumn_map, spreadsheetColumn_to_modelField_map, err_list = self.validate_worksheet(
             WksheetName=WksheetName,
@@ -687,11 +697,14 @@ class cExcelFile(Workbook):
         nRowsSkipped = 0
         for row in ws.iter_rows(min_row=2, values_only=True):
             nRows += 1
+            
             if nRows % progress_interval == 0:
                 print(f"Processing row {nRows} of {num_rows}...")
                 if callable(progress_callback):
                     progress_callback(nRows, num_rows)
             # if nRows % progress_interval == 0
+            
+            sprshtRowErrors = []
             
             # convert row to dict for easier processing, especially for cleanup and validation - keys are model field names, values are cell values
             rowdict =  {modlFldNm: row[colIndx[0]-1] for modlFldNm, colIndx in modelField_to_spreadsheetColumn_map.items()}     # need to subtract 1 because Excel columns are 1-indexed but Python tuples are 0-indexed
@@ -704,7 +717,7 @@ class cExcelFile(Workbook):
                 #     print(f"Row {nRows} skipped due to missing required columns: {missing_cols}")
                 nRowsSkipped += 1
                 continue
-            
+
             record_data = {}
             # process the row
             for idx, fldDescList in spreadsheetColumn_to_modelField_map.items():
@@ -715,7 +728,7 @@ class cExcelFile(Workbook):
                     dbFldNm = fldDesc.ModelFldName
                     record_data[dbFldNm] = cleanval
                 if flderrs:
-                    err_list.extend(flderrs)
+                    sprshtRowErrors.extend(flderrs)
 
             # process calculated fields, if any
             # rethink whether calculated fields should be processed differently than regular fields
@@ -729,16 +742,15 @@ class cExcelFile(Workbook):
                     if usefld:
                         record_data[dbFldNm] = cleanval
                     if flderrs:
-                        err_list.extend(flderrs)
+                        sprshtRowErrors.extend(flderrs)
                 # end for fld_name, desc in self.SprdsheetFlds.items()
             # endif spreadsheet fields descriptors defined
             
-            validationErrors = []
             
             # now, at post-processing, does this row still have all required columns?
             missing_cols = set(required_columns) - set(record_data.keys())
             if missing_cols:
-                validationErrors.append(
+                sprshtRowErrors.append(
                     svfromws_errorRecord(
                         error_level=logging.ERROR,
                         error_type='missing_required_column',
@@ -749,16 +761,16 @@ class cExcelFile(Workbook):
                     )
                 )
 
-            if not validationErrors and callable(validation_callback):
-                validationErrors = validation_callback(record_data)
+            if not sprshtRowErrors and callable(validation_callback):
+                sprshtRowErrors = validation_callback(record_data)
 
             # create an instance of TargetModel with record_data and add it to the session
-            if not validationErrors:
+            if not sprshtRowErrors:
                 data_list.append(record_data)
             else:
                 nRowsSkipped += 1
                 print(f"Row {nRows} skipped due to validation failure.\n    {record_data}")
-                validationErrors.append(
+                sprshtRowErrors.append(
                     svfromws_errorRecord(
                         error_level=logging.ERROR,
                         error_type='validation',
@@ -770,7 +782,21 @@ class cExcelFile(Workbook):
                 )
             # endif validRecord
 
-            err_list.extend(validationErrors)
+            # combine row errors into the overall error entry
+            if sprshtRowErrors:
+                rowErr_summary = [svfromws_errorRecord(
+                    error_level=max([e.error_level for e in sprshtRowErrors]) if sprshtRowErrors else logging.NOTSET,
+                    error_type=','.join([e.error_type for e in sprshtRowErrors]),
+                    error_message='\n'.join([e.error_message for e in sprshtRowErrors]),
+                    row_number=nRows,
+                    incoming_row=rowdict,
+                    processed_row=record_data,
+                )]
+            else:
+                rowErr_summary = []
+            # endif - build rowErr_summary from sprshtRowErrors; if sprshtRowErrors is empty, rowErr_summary is set to an empty list
+
+            err_list.extend(rowErr_summary)
         # for each row
         
         return data_list, err_list
