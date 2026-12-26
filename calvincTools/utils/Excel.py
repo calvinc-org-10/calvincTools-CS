@@ -466,7 +466,7 @@ class cExcelFile(Workbook):
     # validate_worksheet
     
     @staticmethod
-    def _normalize_cleanproc_result(result: Any) -> tuple[bool, Any]:
+    def _normalize_cleanproc_result(result: Any) -> tuple[bool, Any, list]:
         """Normalize CleanProc return value to consistent (usefld, cleanval) tuple.
         
         CleanProc can return:
@@ -496,21 +496,27 @@ class cExcelFile(Workbook):
             _normalize_cleanproc_result(None)
                 → (False, None)
         """
-        if isinstance(result, tuple) and len(result) == 2:
+        if isinstance(result, tuple) and len(result) == 3:
             # Already in correct format
             return result
-        
+        elif isinstance(result, tuple) and len(result) == 2:
+            # Convert 2-tuple to 3-tuple with empty errors list
+            return result[0], result[1], []
+        # If result is a tuple of unexpected length, treat it as an error and wrap in 3-tuple
+        if isinstance(result, tuple):
+            return False, None, [f"Unexpected tuple length: {len(result)}"]
+
         # Convert non-tuple to standard format
         use_field = result is not None
         clean_value = result if use_field else None
-        return (use_field, clean_value)
+        return (use_field, clean_value, [])
     # _normalize_cleanproc_result
     def cleanupfld(self, 
             row,
             val_idx: Any, 
             cleanDesc: SprdsheetFldDescriptor|None,
             modelField_to_spreadsheetColumn_map
-        ) -> tuple[bool, Any]:
+        ) -> tuple[bool, Any, list]:
         """Clean and validate a field value according to its allowed types.
         
         Args:
@@ -533,14 +539,15 @@ class cExcelFile(Workbook):
             # just feed the value back
             usefld = True
             cleanval = val
-            return usefld, cleanval
+            return usefld, cleanval, []
         # endif fld not in self.SprdsheetFlds
-        
+
+        errlist = []        
         if callable(cleanDesc.CleanProc):
             result = cleanDesc.CleanProc(val, val_idx, row, modelField_to_spreadsheetColumn_map)
-            usefld, cleanval = self._normalize_cleanproc_result(result)
+            usefld, cleanval, errlist = self._normalize_cleanproc_result(result)
             if not usefld:
-                return usefld, cleanval
+                return usefld, cleanval, errlist
         # if callable(cleanDesc.CleanProc)
 
         # Validate the cleaned value against the allowed types for this field.
@@ -549,7 +556,7 @@ class cExcelFile(Workbook):
             allowed_types = (str, )
         usefld = isinstance(cleanval, allowed_types)
         
-        return usefld, cleanval
+        return usefld, cleanval, errlist
     # cleanupfld
 
     def save_to_SQLAlchemyModel(self, 
@@ -703,10 +710,12 @@ class cExcelFile(Workbook):
             for idx, fldDescList in spreadsheetColumn_to_modelField_map.items():
                 fldDesc = fldDescList[0]
                 val = row[idx-1]
-                usefld, cleanval = self.cleanupfld(row, idx, fldDesc, modelField_to_spreadsheetColumn_map)
+                usefld, cleanval, flderrs = self.cleanupfld(row, idx, fldDesc, modelField_to_spreadsheetColumn_map)
                 if usefld:
                     dbFldNm = fldDesc.ModelFldName
                     record_data[dbFldNm] = cleanval
+                if flderrs:
+                    err_list.extend(flderrs)
 
             # process calculated fields, if any
             # rethink whether calculated fields should be processed differently than regular fields
@@ -716,9 +725,11 @@ class cExcelFile(Workbook):
                     if not desc.CalculatedFld:
                         continue
                     dbFldNm = desc.ModelFldName
-                    usefld, cleanval = self.cleanupfld(row, 0, desc, modelField_to_spreadsheetColumn_map)
+                    usefld, cleanval, flderrs = self.cleanupfld(row, 0, desc, modelField_to_spreadsheetColumn_map)
                     if usefld:
                         record_data[dbFldNm] = cleanval
+                    if flderrs:
+                        err_list.extend(flderrs)
                 # end for fld_name, desc in self.SprdsheetFlds.items()
             # endif spreadsheet fields descriptors defined
             
